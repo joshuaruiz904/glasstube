@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=600, height=600, initial-scale=1, user-scalable=no">
+<title>GlassTube</title>
+<style>
+  /* Ray-Ban Display is an additive 600x600 display: black = see-through, bright = visible. */
+  html, body {
+    margin: 0; padding: 0; width: 600px; height: 600px; overflow: hidden;
+    background: #000; color: #fff;
+    font-family: -apple-system, system-ui, "Segoe UI", Roboto, sans-serif;
+  }
+  .screen { display: none; width: 600px; height: 600px; position: relative; }
+  .screen.active { display: block; }
+
+  /* ---------- List screen ---------- */
+  header { height: 56px; display: flex; align-items: center; padding: 0 20px;
+           font-size: 26px; font-weight: 700; letter-spacing: .5px; }
+  header .dot { color: #ff3b30; margin-right: 8px; }
+  #list { height: 488px; overflow: hidden; padding: 0 16px; }
+  .item { display: flex; align-items: center; gap: 14px; height: 110px;
+          margin-bottom: 12px; padding: 0 12px; border-radius: 16px;
+          border: 3px solid transparent; }
+  .item.sel { border-color: #fff; background: #1c1c1e; }
+  .item img { width: 150px; height: 84px; object-fit: cover; border-radius: 10px; background: #222; }
+  .item .ph { width: 150px; height: 84px; border-radius: 10px; background: #2c2c2e;
+              display: flex; align-items: center; justify-content: center; font-size: 34px; }
+  .item .t { font-size: 22px; line-height: 1.2; max-height: 80px; overflow: hidden; }
+  .hint { position: absolute; bottom: 0; left: 0; right: 0; height: 56px;
+          display: flex; align-items: center; justify-content: center;
+          font-size: 17px; color: #aaa; }
+
+  /* ---------- Player screen ---------- */
+  #playerWrap { position: absolute; top: 131px; left: 0; width: 600px; height: 338px; }
+  #yt { width: 600px; height: 338px; }
+  #osd { position: absolute; left: 0; right: 0; bottom: 0; height: 120px;
+         padding: 10px 20px; box-sizing: border-box; transition: opacity .3s; }
+  #osd.hide { opacity: 0; }
+  #nowTitle { font-size: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #bar { height: 8px; background: #333; border-radius: 4px; margin: 12px 0 8px; }
+  #barFill { height: 8px; width: 0; background: #ff3b30; border-radius: 4px; }
+  #osdRow { display: flex; justify-content: space-between; font-size: 16px; color: #aaa; }
+  #toast { position: absolute; top: 40px; left: 0; right: 0; text-align: center;
+           font-size: 30px; font-weight: 700; opacity: 0; transition: opacity .2s; }
+  #toast.show { opacity: 1; }
+  #err { position: absolute; top: 230px; left: 30px; right: 30px; text-align: center;
+         font-size: 20px; color: #ff9f0a; display: none; }
+</style>
+</head>
+<body>
+
+<!-- ===================== SETTINGS (edit these) ===================== -->
+<script>
+  // Easiest way: make a YouTube playlist on your phone (set it to Unlisted or Public),
+  // open it, tap Share > Copy link, and paste the part after "list=" here.
+  // Anything you add to that playlist from the YouTube app shows up on the glasses.
+  var PLAYLIST_ID = "";   // e.g. "PLxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+
+  // Or list single videos. Paste full links or just the 11-character IDs.
+  const VIDEOS = [
+    "https://www.youtube.com/watch?v=aqz-KE-bpKQ"   // sample video, replace with your own
+  ];
+</script>
+<!-- ================================================================== -->
+
+<section id="listScreen" class="screen active">
+  <header><span class="dot">●</span>GlassTube</header>
+  <div id="list"></div>
+  <div class="hint">Swipe up/down to pick · Tap to play</div>
+</section>
+
+<section id="playerScreen" class="screen">
+  <div id="toast"></div>
+  <div id="playerWrap"><div id="yt"></div></div>
+  <div id="err"></div>
+  <div id="osd">
+    <div id="nowTitle"></div>
+    <div id="bar"><div id="barFill"></div></div>
+    <div id="osdRow"><span id="time">0:00 / 0:00</span><span>◀ ▶ skip 10s · tap pause · back</span></div>
+  </div>
+</section>
+
+<script>
+/* ---------- Build the item list ---------- */
+function videoId(s) {
+  s = s.trim();
+  if (/^[\w-]{11}$/.test(s)) return s;
+  const m = s.match(/(?:v=|youtu\.be\/|shorts\/|embed\/|live\/)([\w-]{11})/);
+  return m ? m[1] : null;
+}
+
+// A playlist can also come from the web address: add ?list=YOUR_PLAYLIST_ID to the end.
+const urlList = new URLSearchParams(location.search).get("list");
+if (urlList) PLAYLIST_ID = urlList;
+
+const items = [];
+if (PLAYLIST_ID) items.push({ type: "playlist", id: PLAYLIST_ID, title: "My glasses playlist" });
+VIDEOS.map(videoId).filter(Boolean).forEach(id => items.push({ type: "video", id, title: "Loading title…" }));
+
+const listEl = document.getElementById("list");
+let sel = 0;
+
+function renderList() {
+  listEl.innerHTML = "";
+  if (!items.length) {
+    listEl.innerHTML = '<div class="item"><div class="t">No videos yet. Add a playlist ID or video links in the settings at the top of index.html.</div></div>';
+    return;
+  }
+  // Show 4 rows at a time, scrolled so the selected one is visible.
+  const start = Math.max(0, Math.min(sel - 1, items.length - 4));
+  items.slice(start, start + 4).forEach((it, i) => {
+    const idx = start + i;
+    const div = document.createElement("div");
+    div.className = "item" + (idx === sel ? " sel" : "");
+    div.innerHTML = (it.type === "video"
+        ? `<img src="https://i.ytimg.com/vi/${it.id}/mqdefault.jpg" alt="">`
+        : `<div class="ph">☰</div>`) +
+      `<div class="t"></div>`;
+    div.querySelector(".t").textContent = it.title;
+    div.onclick = () => { sel = idx; openItem(); };
+    listEl.appendChild(div);
+  });
+}
+
+// Fetch real titles (no API key needed). If it fails, the ID shows instead.
+items.forEach(it => {
+  if (it.type !== "video") return;
+  fetch(`https://www.youtube.com/oembed?format=json&url=https://www.youtube.com/watch?v=${it.id}`)
+    .then(r => r.ok ? r.json() : Promise.reject())
+    .then(j => { it.title = j.title; renderList(); })
+    .catch(() => { it.title = "Video " + it.id; renderList(); });
+});
+renderList();
+
+/* ---------- YouTube player ---------- */
+let player = null, playerReady = false, pending = null, osdTimer = null, toastTimer = null;
+
+window.onYouTubeIframeAPIReady = function () {
+  player = new YT.Player("yt", {
+    width: 600, height: 338,
+    playerVars: { autoplay: 1, controls: 0, modestbranding: 1, rel: 0, playsinline: 1, fs: 0, iv_load_policy: 3 },
+    events: {
+      onReady: () => { playerReady = true; if (pending) { pending(); pending = null; } },
+      onStateChange: e => { if (e.data === YT.PlayerState.PLAYING) updateTitle(); },
+      onError: e => showErr(e.data)
+    }
+  });
+};
+const tag = document.createElement("script");
+tag.src = "https://www.youtube.com/iframe_api";
+document.head.appendChild(tag);
+
+function showErr(code) {
+  const msg = { 2: "Bad video link.", 5: "This video can't play here.",
+                100: "Video not found or private.", 101: "The owner blocked embedding for this video.",
+                150: "The owner blocked embedding for this video." }[code] || ("Player error " + code);
+  const el = document.getElementById("err");
+  el.textContent = msg + " Swipe down for the next one, or go back.";
+  el.style.display = "block";
+}
+
+function openItem() {
+  const it = items[sel];
+  if (!it) return;
+  document.getElementById("err").style.display = "none";
+  document.getElementById("listScreen").classList.remove("active");
+  document.getElementById("playerScreen").classList.add("active");
+  const go = () => {
+    if (it.type === "playlist") player.loadPlaylist({ listType: "playlist", list: it.id });
+    else player.loadVideoById(it.id);
+  };
+  playerReady ? go() : (pending = go);
+  document.getElementById("nowTitle").textContent = it.title;
+  pokeOsd();
+}
+
+function closePlayer() {
+  if (playerReady) player.stopVideo();
+  document.getElementById("playerScreen").classList.remove("active");
+  document.getElementById("listScreen").classList.add("active");
+  renderList();
+}
+
+function updateTitle() {
+  const d = player.getVideoData && player.getVideoData();
+  if (d && d.title) document.getElementById("nowTitle").textContent = d.title;
+}
+
+function fmt(s) { s = Math.max(0, Math.floor(s || 0)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
+
+setInterval(() => {
+  if (!playerReady || !document.getElementById("playerScreen").classList.contains("active")) return;
+  const t = player.getCurrentTime(), d = player.getDuration();
+  document.getElementById("time").textContent = fmt(t) + " / " + fmt(d);
+  document.getElementById("barFill").style.width = d ? (t / d * 100) + "%" : "0";
+}, 500);
+
+function pokeOsd() {
+  const osd = document.getElementById("osd");
+  osd.classList.remove("hide");
+  clearTimeout(osdTimer);
+  osdTimer = setTimeout(() => osd.classList.add("hide"), 3000);
+}
+function toast(txt) {
+  const el = document.getElementById("toast");
+  el.textContent = txt; el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 900);
+}
+
+/* ---------- Controls (Neural Band / touchpad arrive as arrow keys + Enter) ---------- */
+document.addEventListener("keydown", e => {
+  const inPlayer = document.getElementById("playerScreen").classList.contains("active");
+  const k = e.key;
+  if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", " ", "Escape", "Backspace"].includes(k)) e.preventDefault();
+
+  if (!inPlayer) {
+    if (k === "ArrowDown") { sel = Math.min(sel + 1, items.length - 1); renderList(); }
+    else if (k === "ArrowUp") { sel = Math.max(sel - 1, 0); renderList(); }
+    else if (k === "Enter" || k === " ") openItem();
+    return;
+  }
+
+  pokeOsd();
+  if (!playerReady) { if (k === "Escape" || k === "Backspace") closePlayer(); return; }
+  const isPlaylist = items[sel] && items[sel].type === "playlist";
+  switch (k) {
+    case "Enter": case " ":
+      if (player.getPlayerState() === YT.PlayerState.PLAYING) { player.pauseVideo(); toast("❚❚"); }
+      else { player.playVideo(); toast("▶"); }
+      break;
+    case "ArrowRight": player.seekTo(player.getCurrentTime() + 10, true); toast("+10s"); break;
+    case "ArrowLeft":  player.seekTo(Math.max(0, player.getCurrentTime() - 10), true); toast("−10s"); break;
+    case "ArrowDown":  // next video
+      document.getElementById("err").style.display = "none";
+      if (isPlaylist) { player.nextVideo(); toast("Next"); }
+      else if (sel < items.length - 1) { sel++; openItem(); toast("Next"); }
+      break;
+    case "ArrowUp":    // previous video
+      if (isPlaylist) { player.previousVideo(); toast("Previous"); }
+      else if (sel > 0) { sel--; openItem(); toast("Previous"); }
+      break;
+    case "Escape": case "Backspace": closePlayer(); break;
+  }
+});
+
+// Some builds send a browser "back" instead of a key. Treat that as leaving the player.
+history.pushState(null, "", location.href);
+window.addEventListener("popstate", () => {
+  if (document.getElementById("playerScreen").classList.contains("active")) {
+    closePlayer(); history.pushState(null, "", location.href);
+  }
+});
+</script>
+</body>
+</html>
